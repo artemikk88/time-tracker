@@ -1,5 +1,8 @@
 // Типы, общие для сервера и клиента (без прisma-импортов).
 
+/** Тип дня: рабочий или больничный (больничный засчитывается в норму). */
+export type DayKind = "work" | "sick";
+
 export interface PublicUser {
   id: string;
   name: string;
@@ -8,6 +11,7 @@ export interface PublicUser {
   rate: number;
   weeklyNorm: number | null;
   resolvedNorm: number;
+  defaultLunchMin: number; // обед по умолчанию, мин
   isAdmin: boolean;
   archived: boolean;
 }
@@ -18,7 +22,9 @@ export interface MeResponse {
 }
 
 export interface TeamMember extends PublicUser {
-  weekTotal: number;
+  weekTotal: number; // отработано за неделю, ч (без больничных)
+  weekSickDays: number; // больничных будней за неделю
+  weekCredit: number; // сколько часов нормы закрыто больничными
 }
 
 export interface HistoryDay {
@@ -27,10 +33,18 @@ export interface HistoryDay {
   hours: number;
   startTime: string | null; // "HH:MM"; null — старая запись «просто часы»
   endTime: string | null;
+  kind: DayKind;
+  lunchMin: number;
 }
 
 export interface HistoryUser extends PublicUser {
-  total: number;
+  total: number; // отработано за месяц, ч
+  workDays: number;
+  sickDays: number;
+  credit: number; // часы нормы, закрытые больничными (до даты баланса)
+  expected: number; // норма к дате баланса, ч
+  balance: number; // переработка (+) / недоработка (−), ч
+  cutoff: string | null; // последний день, учтённый в балансе (YYYY-MM-DD)
   days: HistoryDay[];
 }
 
@@ -40,4 +54,6 @@ export interface DayEntryDto {
   hours: number;
   startTime: string | null;
   endTime: string | null;
+  kind: DayKind;
+  lunchMin: number;
 }

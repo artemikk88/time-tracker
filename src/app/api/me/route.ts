@@ -1,7 +1,7 @@
 import { z } from "zod";
 import { AuthError, errorResponse, getSession, toPublicUser } from "@/lib/auth";
 import { db } from "@/lib/db";
-import { MAX_RATE, MIN_RATE } from "@/lib/hours";
+import { MAX_LUNCH_MIN, MAX_RATE, MIN_RATE } from "@/lib/hours";
 
 export const dynamic = "force-dynamic";
 
@@ -19,6 +19,8 @@ const patchSchema = z.object({
   rate: z.number().min(MIN_RATE).max(MAX_RATE).optional(),
   // null = сбросить «свою норму», норма снова считается из ставки
   weeklyNorm: z.number().min(0).max(80).nullable().optional(),
+  // обед по умолчанию, мин: подставляется в новые дни (вычитается при дне от 8 ч)
+  defaultLunchMin: z.number().int().min(0).max(MAX_LUNCH_MIN).optional(),
 });
 
 export async function PATCH(req: Request) {
@@ -34,10 +36,16 @@ export async function PATCH(req: Request) {
       return Response.json({ error: "Некорректные данные профиля" }, { status: 400 });
     }
 
-    const data: { position?: string | null; rate?: number; weeklyNorm?: number | null } = {};
+    const data: {
+      position?: string | null;
+      rate?: number;
+      weeklyNorm?: number | null;
+      defaultLunchMin?: number;
+    } = {};
     if (body.position !== undefined) data.position = body.position === "" ? null : body.position;
     if (body.rate !== undefined) data.rate = body.rate;
     if (body.weeklyNorm !== undefined) data.weeklyNorm = body.weeklyNorm;
+    if (body.defaultLunchMin !== undefined) data.defaultLunchMin = body.defaultLunchMin;
 
     const updated = await db.user.update({ where: { id: user.id }, data });
     return Response.json({ user: toPublicUser(updated) });

@@ -18,7 +18,9 @@ import { Badge } from "@/components/ui/badge";
 import { useToast } from "@/hooks/use-toast";
 import { api } from "@/lib/api-client";
 import { toISODate } from "@/lib/dates";
-import { MAX_RATE, MIN_RATE, formatHours, resolveWeeklyNorm } from "@/lib/hours";
+import { MAX_LUNCH_MIN, MAX_RATE, MIN_RATE, formatHours, resolveWeeklyNorm } from "@/lib/hours";
+import { haptic } from "@/hooks/use-telegram";
+import { cn } from "@/lib/utils";
 import type { PublicUser, TeamMember } from "@/lib/types";
 
 interface ProfileTabProps {
@@ -28,6 +30,7 @@ interface ProfileTabProps {
 }
 
 const RATE_CHOICES = ["0.25", "0.5", "0.75", "1"];
+const LUNCH_CHOICES = [0, 30, 45, 60, 90];
 
 export function ProfileTab({ user, isDemo, onUpdated }: ProfileTabProps) {
   const { toast } = useToast();
@@ -38,6 +41,7 @@ export function ProfileTab({ user, isDemo, onUpdated }: ProfileTabProps) {
   const [normValue, setNormValue] = useState(
     user.weeklyNorm != null ? formatHours(user.weeklyNorm) : formatHours(user.resolvedNorm),
   );
+  const [lunch, setLunch] = useState(String(user.defaultLunchMin));
   const [saving, setSaving] = useState(false);
 
   const [archived, setArchived] = useState<TeamMember[] | null>(null);
@@ -92,15 +96,22 @@ export function ProfileTab({ user, isDemo, onUpdated }: ProfileTabProps) {
       }
       weeklyNorm = n;
     }
+    const defaultLunchMin = Number(lunch);
+    if (lunch === "" || !Number.isInteger(defaultLunchMin) || defaultLunchMin < 0 || defaultLunchMin > MAX_LUNCH_MIN) {
+      toast({ title: "Проверьте обед", description: `От 0 до ${MAX_LUNCH_MIN} минут`, variant: "destructive" });
+      return;
+    }
     setSaving(true);
     try {
       const resp = await api<{ user: PublicUser }>("/api/me", {
         method: "PATCH",
-        body: JSON.stringify({ position: position.trim(), rate, weeklyNorm }),
+        body: JSON.stringify({ position: position.trim(), rate, weeklyNorm, defaultLunchMin }),
       });
       onUpdated(resp.user);
+      haptic("success");
       toast({ title: "Профиль сохранён" });
     } catch (e) {
+      haptic("error");
       toast({ title: "Не удалось сохранить", description: (e as Error).message, variant: "destructive" });
     } finally {
       setSaving(false);
@@ -125,7 +136,7 @@ export function ProfileTab({ user, isDemo, onUpdated }: ProfileTabProps) {
       <Card>
         <CardHeader className="pb-2">
           <CardTitle className="flex items-center gap-3 text-base">
-            <span className="flex h-10 w-10 items-center justify-center rounded-full bg-secondary text-sm font-semibold">
+            <span className="flex size-10 items-center justify-center rounded-full bg-accent text-sm font-semibold text-brand">
               {user.name.trim().charAt(0).toUpperCase() || "?"}
             </span>
             <span className="min-w-0">
@@ -209,11 +220,56 @@ export function ProfileTab({ user, isDemo, onUpdated }: ProfileTabProps) {
               ) : null}
             </div>
           )}
-          <p className="text-sm text-muted-foreground">
+          <p className="text-sm text-muted-foreground tabular-nums">
             Норма в неделю: <span className="font-medium text-foreground">{normPreview()} ч</span>
           </p>
 
-          <Button onClick={save} disabled={saving} className="w-full">
+          <div className="space-y-2">
+            <div>
+              <Label htmlFor="lunch">Обед по умолчанию</Label>
+              <p className="text-xs text-muted-foreground">
+                Подставляется в новые дни и вычитается, если день длится 8 часов и больше.
+              </p>
+            </div>
+            <div role="group" aria-label="Обед по умолчанию" className="flex flex-wrap gap-1.5">
+              {LUNCH_CHOICES.map((m) => (
+                <button
+                  key={m}
+                  type="button"
+                  aria-pressed={lunch === String(m)}
+                  onClick={() => {
+                    haptic("select");
+                    setLunch(String(m));
+                  }}
+                  className={cn(
+                    "h-8 rounded-full border px-3 text-sm tabular-nums transition-colors",
+                    "focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring",
+                    lunch === String(m)
+                      ? "border-transparent bg-primary text-primary-foreground"
+                      : "border-border bg-card text-foreground hover:bg-accent",
+                  )}
+                >
+                  {m === 0 ? "Без обеда" : `${m} мин`}
+                </button>
+              ))}
+            </div>
+            <div className="flex items-center gap-2">
+              <Input
+                id="lunch"
+                type="number"
+                inputMode="numeric"
+                min={0}
+                max={MAX_LUNCH_MIN}
+                step={5}
+                value={lunch}
+                onChange={(e) => setLunch(e.target.value.replace(/\D/g, ""))}
+                className="w-24 tabular-nums"
+              />
+              <span className="text-sm text-muted-foreground">мин</span>
+            </div>
+          </div>
+
+          <Button onClick={save} disabled={saving} className="h-11 w-full rounded-xl text-[15px]">
             {saving ? "Сохраняю…" : "Сохранить профиль"}
           </Button>
         </CardContent>
@@ -254,9 +310,10 @@ export function ProfileTab({ user, isDemo, onUpdated }: ProfileTabProps) {
           <CardTitle className="text-base">Как это работает</CardTitle>
         </CardHeader>
         <CardContent className="space-y-2 p-4 pt-2 text-sm text-muted-foreground">
-          <p>1. Во вкладке «Неделя» проставьте часы по дням и нажмите «Сохранить».</p>
+          <p>1. Во вкладке «Неделя» отметьте начало и конец работы по дням, при необходимости обед или больничный, и нажмите «Сохранить».</p>
           <p>2. Коллеги и начальник видят ваши часы во вкладке «Команда» — только для чтения.</p>
-          <p>3. Норма считается из ставки (ставка × 40 ч); свою норму можно задать здесь.</p>
+          <p>3. Норма считается из ставки (ставка × 40 ч); свою норму можно задать здесь. Больничный в будни закрывает день нормы.</p>
+          <p>4. Во вкладке «История» виден баланс по норме за месяц и можно скачать табель в xlsx.</p>
           {isDemo && (
             <p className="rounded-md bg-amber-500/10 p-2 text-amber-700 dark:text-amber-400">
               Демо-режим: приложение открыто вне Telegram. После подключения бота профиль будет

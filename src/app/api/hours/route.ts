@@ -2,7 +2,8 @@ import { z } from "zod";
 import { AuthError, errorResponse, getSession } from "@/lib/auth";
 import { db } from "@/lib/db";
 import { isValidISODate, parseISODate } from "@/lib/dates";
-import { hoursFromRange, isValidHours } from "@/lib/hours";
+import { MAX_LUNCH_MIN, calcDay, isDayKind, isValidHours } from "@/lib/hours";
+import type { DayKind } from "@/lib/types";
 
 export const dynamic = "force-dynamic";
 
@@ -41,6 +42,8 @@ export async function GET(req: Request) {
         hours: e.hours,
         startTime: e.startTime,
         endTime: e.endTime,
+        kind: (isDayKind(e.kind) ? e.kind : "work") as DayKind,
+        lunchMin: e.lunchMin,
       })),
     });
   } catch (e) {
@@ -65,8 +68,10 @@ const putSchema = z.object({
     .array(
       z.object({
         date: z.string(),
+        kind: z.enum(["work", "sick"]).optional(), // по умолчанию — рабочий день
         startTime: timeField,
         endTime: timeField,
+        lunchMin: z.number().int().min(0).max(MAX_LUNCH_MIN).nullish(), // обед на день, мин
         hours: z.number().nullish(), // запасной вариант для старых записей без диапазона
       }),
     )
@@ -74,9 +79,19 @@ const putSchema = z.object({
     .max(MAX_RANGE_DAYS),
 });
 
-// PUT: сохранить неделю. Основной формат записи — диапазон времени («09:00»–«17:30»),
-// часы сервер считает сам. Записи без диапазона (но с hours) сохраняют старое поведение
-// «просто часы»; полностью пустая запись удаляет день.
+interface ResolvedEntry {
+  date: string;
+  kind: DayKind;
+  hours: number | null; // null — диапазон не прошёл расчёт
+  startTime: string | null;
+  endTime: string | null;
+  lunchMin: number;
+}
+
+// PUT: сохранить неделю. Основной формат записи — диапазон времени («09:00»–«17:30») и обед,
+// часы сервер считает сам: обед вычитается, только если диапазон не короче 8 ч.
+// Больничный (kind = "sick") хранится без часов и засчитывается в норму. Записи без диапазона
+// (но с hours) сохраняют старое поведение «просто часы»; полностью пустая запись удаляет день.
 export async function PUT(req: Request) {
   try {
     const { user } = await getSession(req);
@@ -109,8 +124,8 @@ export async function PUT(req: Request) {
       }
       seen.add(entry.date);
 
-      const { startTime, endTime } = entry;
-      if ((startTime === null) !== (endTime === null)) {
+      // для больничного диапазон не нужен и игнорируется
+      if (entry.kind !== "sick" && (entry.startTime === null) !== (entry.endTime === null)) {
         return Response.json(
           { error: `День ${entry.date}: укажите и начало, и конец диапазона` },
           { status: 400 },
@@ -119,55 +134,60 @@ export async function PUT(req: Request) {
     }
 
     // hours считаем только после проверки формата всех записей
-    const resolved = entries.map((entry) => {
+    const resolved: ResolvedEntry[] = entries.map((entry) => {
+      if (entry.kind === "sick") {
+        return { date: entry.date, kind: "sick", hours: 0, startTime: null, endTime: null, lunchMin: 0 };
+      }
       if (entry.startTime && entry.endTime) {
-        const hours = hoursFromRange(entry.startTime, entry.endTime);
-        if (hours === null) {
-          return { ...entry, hours: null as number | null };
-        }
-        return { ...entry, hours };
+        const lunchMin = entry.lunchMin ?? 0;
+        const calc = calcDay(entry.startTime, entry.endTime, lunchMin);
+        return {
+          date: entry.date,
+          kind: "work",
+          hours: calc ? calc.hours : null,
+          startTime: entry.startTime,
+          endTime: entry.endTime,
+          lunchMin,
+        };
       }
       // без диапазона: hours из запроса (совместимость со старыми записями) или 0
-      return { ...entry, hours: entry.hours ?? 0 };
+      return { date: entry.date, kind: "work", hours: entry.hours ?? 0, startTime: null, endTime: null, lunchMin: 0 };
     });
 
     for (const entry of resolved) {
-      if (entry.startTime && entry.endTime && !isValidHours(entry.hours)) {
+      if (entry.kind === "work" && entry.startTime && entry.endTime && !isValidHours(entry.hours)) {
         return Response.json(
           {
-            error: `День ${entry.date}: диапазон должен давать от 0 до 12 ч с шагом 0.5 (ночная смена — через 00:00)`,
+            error: `День ${entry.date}: диапазон (за вычетом обеда) должен давать от 0.5 до 12 ч с шагом 0.5; ночная смена — через 00:00`,
           },
           { status: 400 },
         );
       }
-      if (!entry.startTime && !entry.endTime && entry.hours !== 0 && !isValidHours(entry.hours)) {
-        return Response.json(
-          { error: "Часы должны быть от 0 до 12, с шагом 0.5" },
-          { status: 400 },
-        );
+      if (entry.kind === "work" && !entry.startTime && !entry.endTime && entry.hours !== 0 && !isValidHours(entry.hours)) {
+        return Response.json({ error: "Часы должны быть от 0 до 12, с шагом 0.5" }, { status: 400 });
       }
     }
 
     await db.$transaction([
-      ...resolved.map((entry) =>
-        entry.hours === 0
-          ? db.dayEntry.deleteMany({ where: { userId: user.id, date: entry.date } })
-          : db.dayEntry.upsert({
-              where: { userId_date: { userId: user.id, date: entry.date } },
-              update: {
-                hours: entry.hours,
-                startTime: entry.startTime,
-                endTime: entry.endTime,
-              },
-              create: {
-                userId: user.id,
-                date: entry.date,
-                hours: entry.hours,
-                startTime: entry.startTime,
-                endTime: entry.endTime,
-              },
-            }),
-      ),
+      ...resolved.map((entry) => {
+        const hours = entry.hours ?? 0;
+        // пустой рабочий день не хранится; больничный — хранится, хотя часов в нём нет
+        if (entry.kind === "work" && hours === 0) {
+          return db.dayEntry.deleteMany({ where: { userId: user.id, date: entry.date } });
+        }
+        const data = {
+          hours,
+          startTime: entry.startTime,
+          endTime: entry.endTime,
+          kind: entry.kind,
+          lunchMin: entry.lunchMin,
+        };
+        return db.dayEntry.upsert({
+          where: { userId_date: { userId: user.id, date: entry.date } },
+          update: data,
+          create: { userId: user.id, date: entry.date, ...data },
+        });
+      }),
       // Дни внутри периода, не присланные в этом сохранении, обнуляем
       db.dayEntry.deleteMany({
         where: { userId: user.id, date: { gte: from, lte: to, notIn: [...seen] } },

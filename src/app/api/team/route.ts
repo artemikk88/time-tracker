@@ -1,11 +1,14 @@
 import { errorResponse, getSession, toPublicUser } from "@/lib/auth";
 import { db } from "@/lib/db";
 import { addDays, isValidISODate, startOfWeek } from "@/lib/dates";
-import { sumHours } from "@/lib/hours";
+import { sickCredit } from "@/lib/balance";
+import { isDayKind } from "@/lib/hours";
+import type { DayKind } from "@/lib/types";
 
 export const dynamic = "force-dynamic";
 
 // GET: команда с суммами часов за неделю. Просмотр доступен всем, редактирование — нет.
+// weekTotal — отработанные часы; больничные будни закрывают дневную норму (weekCredit).
 export async function GET(req: Request) {
   try {
     await getSession(req);
@@ -24,14 +27,25 @@ export async function GET(req: Request) {
       db.dayEntry.findMany({ where: { date: { gte: monday, lte: to } } }),
     ]);
 
-    const totals = new Map<string, number>();
+    const byUser = new Map<string, { date: string; hours: number; kind: DayKind }[]>();
     for (const entry of entries) {
-      totals.set(entry.userId, (totals.get(entry.userId) ?? 0) + entry.hours);
+      const list = byUser.get(entry.userId) ?? [];
+      list.push({ date: entry.date, hours: entry.hours, kind: isDayKind(entry.kind) ? entry.kind : "work" });
+      byUser.set(entry.userId, list);
     }
 
     return Response.json({
       week: monday,
-      users: users.map((u) => ({ ...toPublicUser(u), weekTotal: sumHours([{ hours: totals.get(u.id) ?? 0 }]) })),
+      users: users.map((u) => {
+        const mine = byUser.get(u.id) ?? [];
+        const pub = toPublicUser(u);
+        return {
+          ...pub,
+          weekTotal: mine.filter((e) => e.kind === "work").reduce((acc, e) => acc + e.hours, 0),
+          weekSickDays: mine.filter((e) => e.kind === "sick").length,
+          weekCredit: sickCredit(mine, pub.resolvedNorm),
+        };
+      }),
     });
   } catch (e) {
     return errorResponse(e);

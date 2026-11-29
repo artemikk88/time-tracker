@@ -1,9 +1,15 @@
 import { describe, expect, it } from "vitest";
 import {
   BASE_WEEK_HOURS,
+  LUNCH_MIN_DAY_HOURS,
+  calcDay,
+  dailyNorm,
+  formatBalance,
   formatTimeRange,
   hoursFromRange,
+  isDayKind,
   isValidHours,
+  isValidLunchMin,
   normStatus,
   resolveWeeklyNorm,
   roundToStep,
@@ -120,5 +126,85 @@ describe("formatTimeRange", () => {
     expect(formatTimeRange("", "")).toBeNull();
     expect(formatTimeRange("09:00", "25:00")).toBeNull();
     expect(formatTimeRange("9", "17:00")).toBeNull();
+  });
+});
+
+describe("обед: вычитается только при дне от 8 часов", () => {
+  it("порог — 8 часов", () => {
+    expect(LUNCH_MIN_DAY_HOURS).toBe(8);
+  });
+
+  it("день от 8 ч: обед вычитается", () => {
+    expect(hoursFromRange("09:00", "18:00", 60)).toBe(8); // 9 ч − 1 ч
+    expect(hoursFromRange("09:00", "17:00", 60)).toBe(7); // ровно 8 ч — порог включён
+    expect(hoursFromRange("09:00", "17:30", 30)).toBe(8); // 8.5 ч − 0.5 ч
+    expect(hoursFromRange("09:00", "18:00", 45)).toBe(8.5); // 9 ч − 45 мин = 8.25 -> 8.5
+  });
+
+  it("день короче 8 ч: обеда нет, часы целиком", () => {
+    expect(hoursFromRange("09:00", "13:00", 60)).toBe(4);
+    expect(hoursFromRange("09:00", "16:59", 60)).toBe(8); // 7 ч 59 мин -> 8, обед не тронут
+    expect(hoursFromRange("10:00", "17:00", 45)).toBe(7);
+  });
+
+  it("calcDay показывает, сколько обеда реально вычтено", () => {
+    expect(calcDay("09:00", "18:00", 60)).toEqual({ grossHours: 9, lunchMin: 60, hours: 8 });
+    expect(calcDay("09:00", "13:00", 60)).toEqual({ grossHours: 4, lunchMin: 0, hours: 4 });
+    expect(calcDay("09:00", "18:00")).toEqual({ grossHours: 9, lunchMin: 0, hours: 9 });
+  });
+
+  it("порог считается по диапазону, а не по часам после округления", () => {
+    // 7 ч 50 мин: после округления 8 ч, но диапазон короче 8 ч — обед не вычитается
+    expect(calcDay("09:00", "16:50", 60)?.lunchMin).toBe(0);
+    expect(calcDay("09:00", "16:50", 60)?.hours).toBe(8);
+  });
+
+  it("ночная смена тоже подчиняется порогу", () => {
+    expect(hoursFromRange("21:00", "06:00", 60)).toBe(8); // 9 ч − 1 ч
+    expect(hoursFromRange("22:00", "02:00", 60)).toBe(4); // 4 ч, без обеда
+  });
+
+  it("лимит 12 ч действует на итог после обеда", () => {
+    expect(hoursFromRange("08:00", "21:00", 60)).toBe(12); // 13 ч − 1 ч
+    expect(hoursFromRange("08:00", "21:00", 0)).toBeNull(); // 13 ч без обеда
+    expect(hoursFromRange("08:00", "22:00", 60)).toBeNull(); // 14 ч − 1 ч = 13
+  });
+
+  it("без обеда всё как раньше", () => {
+    expect(hoursFromRange("09:00", "17:30")).toBe(8.5);
+    expect(hoursFromRange("09:00", "17:30", 0)).toBe(8.5);
+  });
+});
+
+describe("isValidLunchMin / isDayKind", () => {
+  it("обед — целые минуты 0..180", () => {
+    for (const v of [0, 30, 45, 60, 90, 180]) expect(isValidLunchMin(v)).toBe(true);
+    for (const v of [-5, 181, 30.5, NaN, "60", null, undefined]) {
+      expect(isValidLunchMin(v as unknown as number)).toBe(false);
+    }
+  });
+
+  it("тип дня — work или sick", () => {
+    expect(isDayKind("work")).toBe(true);
+    expect(isDayKind("sick")).toBe(true);
+    expect(isDayKind("vacation")).toBe(false);
+    expect(isDayKind(undefined)).toBe(false);
+  });
+});
+
+describe("dailyNorm / formatBalance", () => {
+  it("дневная норма — пятая часть недельной", () => {
+    expect(dailyNorm(20)).toBe(4);
+    expect(dailyNorm(40)).toBe(8);
+    expect(dailyNorm(10)).toBe(2);
+  });
+
+  it("баланс форматируется со знаком и настоящим минусом", () => {
+    expect(formatBalance(2)).toBe("+2");
+    expect(formatBalance(-1.5)).toBe("−1.5");
+    expect(formatBalance(0)).toBe("0");
+    expect(formatBalance(0.001)).toBe("0");
+    expect(formatBalance(-0.001)).toBe("0");
+    expect(formatBalance(3.25)).toBe("+3.25");
   });
 });

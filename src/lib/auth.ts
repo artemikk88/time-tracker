@@ -29,6 +29,7 @@ export function toPublicUser(u: User): PublicUser {
     rate: u.rate,
     weeklyNorm: u.weeklyNorm,
     resolvedNorm: resolveWeeklyNorm(u.rate, u.weeklyNorm),
+    defaultLunchMin: u.defaultLunchMin,
     isAdmin: u.isAdmin,
     archived: u.archived,
   };

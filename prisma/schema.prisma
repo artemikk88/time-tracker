@@ -16,6 +16,7 @@ model User {
   position   String? // должность, заполняет сам сотрудник
   rate       Float      @default(0.5) // ставка: 0.25 / 0.5 / 0.75 / 1.0 или своё значение
   weeklyNorm Float? // недельная норма; null = ставка × 40 ч
+  defaultLunchMin Int @default(0) // обед по умолчанию, мин: подставляется в новые дни (вычитается при дне от 8 ч)
   isAdmin    Boolean    @default(false)
   archived   Boolean    @default(false) // уволившиеся скрываются, данные сохраняются
   createdAt  DateTime   @default(now())
@@ -34,6 +35,8 @@ model DayEntry {
   hours     Float // 0–12, шаг 0.5; для записей с диапазоном считается из него
   startTime String? // "HH:MM" — начало работы; null у старых записей «просто часы»
   endTime   String? // "HH:MM" — конец работы; при ночной смене конец на следующие сутки
+  kind      String   @default("work") // "work" — рабочий день, "sick" — больничный (hours = 0, в норму засчитывается)
+  lunchMin  Int      @default(0) // обед, выбранный на день, мин; вычитается из диапазона, только если день от 8 ч
   createdAt DateTime @default(now())
   updatedAt DateTime @updatedAt
 

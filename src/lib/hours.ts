@@ -1,4 +1,6 @@
-// Правила учёта часов: диапазон, шаг 0.5, недельная норма из ставки.
+// Правила учёта часов: диапазон, обед, шаг 0.5, недельная норма из ставки.
+
+import type { DayKind } from "./types";
 
 export const MAX_DAY_HOURS = 12;
 export const STEP_HOURS = 0.5;
@@ -6,6 +8,13 @@ export const STEP_HOURS = 0.5;
 export const BASE_WEEK_HOURS = 40;
 export const MIN_RATE = 0.05;
 export const MAX_RATE = 2;
+/** Обед вычитается, только если день (диапазон «начало–конец») не короче 8 часов. */
+export const LUNCH_MIN_DAY_HOURS = 8;
+export const MAX_LUNCH_MIN = 180;
+/** Быстрый выбор обеда, мин. */
+export const LUNCH_PRESETS = [0, 30, 45, 60] as const;
+/** Рабочих дней в неделе: на столько делится недельная норма. */
+export const WORK_DAYS_PER_WEEK = 5;
 
 const EPS = 1e-9;
 
@@ -33,22 +42,48 @@ function parseTimeMinutes(value: string): number | null {
   return h * 60 + minutes;
 }
 
+/** Валидный обед: целое число минут 0..180. */
+export function isValidLunchMin(value: unknown): value is number {
+  return typeof value === "number" && Number.isInteger(value) && value >= 0 && value <= MAX_LUNCH_MIN;
+}
+
+export function isDayKind(value: unknown): value is DayKind {
+  return value === "work" || value === "sick";
+}
+
+/** Результат расчёта дня по диапазону и обеду. */
+export interface DayCalc {
+  /** Длина диапазона «начало–конец» без вычета обеда, ч. */
+  grossHours: number;
+  /** Обед, который реально вычтен: 0, если день короче 8 ч. */
+  lunchMin: number;
+  /** Итог дня после вычета обеда, округлён до 0.5 ч. */
+  hours: number;
+}
+
 /**
- * Часы из диапазона времени «начало–конец»: ("09:00", "17:30") -> 8.5.
- * Диапазон через полночь ("22:00"–"02:00") — ночная смена, длительность
- * считается до конца на следующие сутки. Длительность округляется до 0.5 ч.
- * Возвращает null, если время неполное/некорректное или диапазон
- * не выражается в 0.5–12 ч.
+ * Расчёт дня: диапазон «начало–конец» минус обед.
+ * Диапазон через полночь ("22:00"–"02:00") — ночная смена, длительность считается
+ * до конца на следующие сутки. Обед вычитается, только если сам диапазон не короче
+ * 8 часов (на 4-часовом дне обеда нет). Итог округляется до 0.5 ч.
+ * Возвращает null, если время неполное/некорректное или итог не укладывается в 0.5–12 ч.
  */
-export function hoursFromRange(from: string, to: string): number | null {
+export function calcDay(from: string, to: string, lunchMin = 0): DayCalc | null {
   const start = parseTimeMinutes(from);
   const end = parseTimeMinutes(to);
   if (start === null || end === null) return null;
-  let minutes = end - start;
-  if (minutes <= 0) minutes += 24 * 60; // переход через полночь
-  const hours = roundToStep(minutes / 60);
+  let gross = end - start;
+  if (gross <= 0) gross += 24 * 60; // переход через полночь
+  const lunch = Number.isFinite(lunchMin) ? Math.max(0, lunchMin) : 0;
+  const applied = lunch > 0 && gross >= LUNCH_MIN_DAY_HOURS * 60 ? lunch : 0;
+  const hours = roundToStep((gross - applied) / 60);
   if (hours <= 0 || hours > MAX_DAY_HOURS) return null;
-  return hours;
+  return { grossHours: gross / 60, lunchMin: applied, hours };
+}
+
+/** Часы из диапазона времени: ("09:00", "17:30") -> 8.5; с обедом ("09:00", "18:00", 60) -> 8. */
+export function hoursFromRange(from: string, to: string, lunchMin = 0): number | null {
+  return calcDay(from, to, lunchMin)?.hours ?? null;
 }
 
 /** Текст «09:00–17:30» для сохранённого диапазона; null, если диапазона нет. */
@@ -82,4 +117,16 @@ export function normStatus(total: number, norm: number): NormStatus {
 export function formatHours(value: number): string {
   // 20 вместо 20.0, 7.5 остаётся 7.5
   return String(Math.round(value * 100) / 100);
+}
+
+/** Часы нормы на один рабочий день (недельная норма / 5). */
+export function dailyNorm(weeklyNorm: number): number {
+  return weeklyNorm / WORK_DAYS_PER_WEEK;
+}
+
+/** Баланс с явным знаком: «+2», «−1.5», «0» (настоящий минус, не дефис). */
+export function formatBalance(value: number): string {
+  const r = Math.round(value * 100) / 100;
+  if (Math.abs(r) < 0.005) return "0";
+  return `${r > 0 ? "+" : "−"}${formatHours(Math.abs(r))}`;
 }
